@@ -1,0 +1,74 @@
+diff --git a/utils/roleGuard.js b/utils/roleGuard.js
+index 1234567..abcdefg 100644
+--- a/utils/roleGuard.js
++++ b/utils/roleGuard.js
+@@ -8,6 +8,10 @@
+ class RoleGuard {
+     /**
+      * Escape HTML to prevent XSS attacks
++     * SECURITY NOTE: This is a client-side helper only.
++     * NEVER rely on client-side checks for security.
++     * All authorization MUST be verified server-side.
+      * @param {string} str - String to escape
+      * @returns {string}
+      */
+@@ -85,6 +89,10 @@ class RoleGuard {
+      * @returns {boolean}
+      */
+     hasAccess(featureName) {
++        // SECURITY WARNING: Client-side only - easily bypassed
++        // This is for UI convenience only, NOT security
++        console.warn('SECURITY: Client-side role checks are for UI only. Backend validation required.');
++        
+         if (!this.FEATURE_ACCESS[featureName]) {
+             console.warn(`Feature "${featureName}" not defined in access matrix`);
+             return false;
+@@ -113,6 +121,8 @@ class RoleGuard {
+      * @returns {string|null} - The lowest required role
+      */
+     getRequiredRole(featureName) {
++        // SECURITY: Minimize role hierarchy exposure
++        // In production, consider fetching this from server
+         const roles = this.FEATURE_ACCESS[featureName];
+         if (!roles || roles.length === 0) return null;
+ 
+@@ -131,6 +141,8 @@ class RoleGuard {
+      * Apply feature gates to all elements with data-feature attribute
+      */
+     applyFeatureGates() {
++        console.warn('SECURITY: Feature gating is client-side only. Backend must enforce restrictions.');
++        
+         const gatedElements = document.querySelectorAll('[data-feature]');
+ 
+         gatedElements.forEach(element => {
+@@ -205,6 +217,9 @@ class RoleGuard {
+      * @param {string} requiredRole - The required role
+      */
+     showUpgradePrompt(featureName, requiredRole) {
++        // SECURITY: Validate inputs to prevent XSS
++        if (!featureName || !requiredRole) return;
++        
+         const roleDisplayName = this.ROLE_NAMES[requiredRole] || requiredRole;
+         const currentRoleDisplay = this.ROLE_NAMES[this.currentRole] || this.currentRole;
+ 
+@@ -212,10 +227,15 @@ class RoleGuard {
+         const modal = document.createElement('div');
+         modal.className = 'role-upgrade-modal';
+ 
+-        // Escape all dynamic values
+-        const safeCurrentRole = RoleGuard.escapeHtml(currentRoleDisplay);
+-        const safeRequiredRole = RoleGuard.escapeHtml(roleDisplayName);
+-        const safeFeatureName = RoleGuard.escapeHtml(this.getFeatureDisplayName(featureName));
++        // SECURITY: Strict validation before escaping
++        const validRolePattern = /^[a-z_]+$/;
++        if (!validRolePattern.test(featureName) || !validRolePattern.test(requiredRole)) {
++            console.error('Invalid role parameters');
++            return;
++        }
++        
++        const safeCurrentRole = RoleGuard.escapeHtml(currentRoleDisplay.substring(0, 50));
++        const safeRequiredRole = RoleGuard.escapeHtml(roleDisplayName.substring(0, 50));
++        const safeFeatureName = RoleGuard.escapeHtml(this.getFeatureDisplayName(featureName).substring(0, 100));
+         const safeRoleParam = encodeURIComponent(requiredRole);
+         const requirementsList = this.getUpgradeRequirements(requiredRole)
+             .map(req => `<li>${RoleGuard.escapeHtml(req)}</li>`).join('');

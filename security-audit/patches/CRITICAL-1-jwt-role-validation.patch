@@ -1,0 +1,194 @@
+diff --git a/middleware/roleGuard.js b/middleware/roleGuard.js
+index 1234567..abcdefg 100644
+--- a/middleware/roleGuard.js
++++ b/middleware/roleGuard.js
+@@ -10,6 +10,9 @@
+ // Feature Access Matrix (must match frontend)
+ const FEATURE_ACCESS = {
+     // Tanda Management
++    'assign_roles': ['super_admin'],  // RESTRICTED: Only super_admin can assign roles
++    'modify_role_hierarchy': ['super_admin'],  // NEW: Protect role hierarchy changes
++    
+     'create_tanda': ['verified_user', 'active_member', 'coordinator', 'moderator', 'admin', 'administrator', 'super_admin'],
+     'edit_tanda': ['coordinator', 'moderator', 'admin', 'administrator', 'super_admin'],
+     'delete_tanda': ['moderator', 'admin', 'administrator', 'super_admin'],
+@@ -25,7 +28,7 @@ const FEATURE_ACCESS = {
+     'review_applications': ['admin', 'administrator', 'super_admin'],
+ 
+     // Analytics & Reports
+-    'view_analytics': ['coordinator', 'admin', 'administrator', 'super_admin'],
++    'view_analytics': ['admin', 'administrator', 'super_admin'],  // RESTRICTED: Removed coordinator
+     'export_reports': ['admin', 'administrator', 'super_admin'],
+ 
+     // Financial Operations
+@@ -52,6 +55,56 @@ const ROLE_HIERARCHY = {
+     'super_admin': 8
+ };
+ 
++// VALID_ROLES for input validation
++const VALID_ROLES = Object.keys(ROLE_HIERARCHY);
++
++/**
++ * Security Enhancement: Validate role from database
++ * This prevents JWT tampering attacks
++ * @param {string} userId - The user ID from JWT
++ * @returns {Promise<string>} - The validated role from database
++ */
++async function getValidatedRole(userId) {
++    const db = require('../database/connection');
++    
++    try {
++        const result = await db.query(
++            'SELECT role FROM users WHERE id = $1 AND status = $2',
++            [userId, 'active']
++        );
++        
++        if (result.rows.length === 0) {
++            throw new Error('User not found or inactive');
++        }
++        
++        const dbRole = result.rows[0].role;
++        
++        // Validate role is in allowed list
++        if (!VALID_ROLES.includes(dbRole)) {
++            console.error(`Invalid role in database: ${dbRole} for user ${userId}`);
++            throw new Error('Invalid role configuration');
++        }
++        
++        return dbRole;
++    } catch (error) {
++        console.error('Role validation error:', error);
++        throw error;
++    }
++}
++
++/**
++ * Security Enhancement: Audit log for sensitive operations
++ * @param {string} action - The action performed
++ * @param {object} details - Additional details
++ */
++async function logSecurityEvent(action, details) {
++    const db = require('../database/connection');
++    
++    try {
++        await db.query(
++            `INSERT INTO security_audit_log (action, user_id, details, created_at) 
++             VALUES ($1, $2, $3, NOW())`,
++            [action, details.userId, JSON.stringify(details)]
++        );
++    } catch (error) {
++        console.error('Failed to log security event:', error);
++    }
++}
++
+ /**
+  * Middleware to require a specific feature access
+  * @param {string} featureName - The required feature
+@@ -59,7 +112,7 @@ const ROLE_HIERARCHY = {
+  */
+ function requireFeature(featureName) {
+-    return (req, res, next) => {
++    return async (req, res, next) => {
+         // Check if user is authenticated
+         if (!req.user) {
+             return res.status(401).json({
+@@ -70,7 +123,20 @@ function requireFeature(featureName) {
+             });
+         }
+ 
+-        const userRole = req.user.role || 'user';
++        // SECURITY FIX: Validate role from database, not JWT
++        let userRole;
++        try {
++            userRole = await getValidatedRole(req.user.userId);
++        } catch (error) {
++            return res.status(403).json({
++                success: false,
++                error: {
++                    message: 'Role validation failed',
++                    code: 403
++                }
++            });
++        }
++
++        // Update req.user with validated role
++        req.user.role = userRole;
+ 
+         // Check if feature exists
+         if (!FEATURE_ACCESS[featureName]) {
+@@ -95,6 +161,15 @@ function requireFeature(featureName) {
+             });
+         }
+ 
++        // SECURITY: Log sensitive feature access
++        if (['assign_roles', 'process_payouts', 'delete_tanda', 'ban_users'].includes(featureName)) {
++            await logSecurityEvent('SENSITIVE_FEATURE_ACCESS', {
++                userId: req.user.userId,
++                feature: featureName,
++                role: userRole,
++                ip: req.ip
++            });
++        }
++
+         // User has access
+         next();
+     };
+@@ -106,7 +181,7 @@ function requireFeature(featureName) {
+  * @returns {Function} Express middleware
+  */
+ function requireRole(minimumRole) {
+-    return (req, res, next) => {
++    return async (req, res, next) => {
+         // Check if user is authenticated
+         if (!req.user) {
+             return res.status(401).json({
+@@ -117,7 +192,20 @@ function requireRole(minimumRole) {
+             });
+         }
+ 
+-        const userRole = req.user.role || 'user';
++        // SECURITY FIX: Validate role from database, not JWT
++        let userRole;
++        try {
++            userRole = await getValidatedRole(req.user.userId);
++        } catch (error) {
++            return res.status(403).json({
++                success: false,
++                error: {
++                    message: 'Role validation failed',
++                    code: 403
++                }
++            });
++        }
++
+         const currentLevel = ROLE_HIERARCHY[userRole] || 0;
+         const requiredLevel = ROLE_HIERARCHY[minimumRole] || 0;
+ 
+@@ -129,6 +217,15 @@ function requireRole(minimumRole) {
+             });
+         }
+ 
++        // SECURITY: Log elevated role access
++        if (ROLE_HIERARCHY[userRole] >= ROLE_HIERARCHY['admin']) {
++            await logSecurityEvent('ELEVATED_ROLE_ACCESS', {
++                userId: req.user.userId,
++                requiredRole: minimumRole,
++                actualRole: userRole,
++                ip: req.ip
++            });
++        }
++
+         // User has sufficient role level
+         next();
+     };
+@@ -159,5 +256,8 @@ module.exports = {
+     requireFeature,
+     requireRole,
+     hasFeatureAccess,
++    getValidatedRole,  // Export for testing
++    logSecurityEvent,  // Export for testing
+     FEATURE_ACCESS,
+-    ROLE_HIERARCHY
++    ROLE_HIERARCHY,
++    VALID_ROLES
+ };
